@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>Confina 3D</title>
-<meta name="claude:search" content="Jogo 3D de arcade em que cinco bolas metálicas coloridas, com luz interna, quicam dentro de uma caixa escura com grade de neon brilhante. O jogador arrasta o dedo para erguer paredes finas de altura total e precisa separar cada bola em uma região própria. Lembra jogos de cercar e dividir o espaço, no estilo quebra-cabeça de reflexo, com níveis cada vez mais rápidos.">
+<meta name="claude:search" content="Jogo 3D de arcade em que cinco bolas metálicas coloridas, com luz interna, quicam dentro de uma caixa escura com grade de neon brilhante. O cubo gira sem parar; o jogador arrasta o dedo sobre a face que está de frente para erguer paredes finas que atravessam o cubo e precisa separar cada bola em uma região própria. Lembra jogos de cercar e dividir o espaço, no estilo quebra-cabeça de reflexo, com níveis cada vez mais rápidos.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&display=swap" rel="stylesheet">
 <style>
@@ -59,7 +59,7 @@ button.ghost{background:transparent;color:var(--ink);border:1px solid rgba(41,21
 <div class="ov" id="ov">
   <div class="card">
     <h1 id="ovT">Confina</h1>
-    <p id="ovP">Arraste o dedo para erguer uma parede de energia na direção do arrasto. Ela cresce até encontrar outra parede. Se uma bola tocar a parede antes de ela se fechar por completo, a parede se estilhaça como vidro e você perde uma vida. Isole cada uma das 5 bolas em sua própria região. Cuidado: o cubo gira em direções aleatórias, e a cada fase gira mais rápido.</p>
+    <p id="ovP">Arraste o dedo sobre uma face do cubo: a parede de energia nasce na direção do arrasto, atravessando o cubo perpendicular a essa face. Ela cresce até encontrar outra parede. Se uma bola tocar a parede antes de ela se fechar por completo, a parede se estilhaça como vidro e você perde uma vida. Isole cada uma das 5 bolas em sua própria região. Cuidado: o cubo gira em direções aleatórias, e a cada fase gira mais rápido.</p>
     <div class="stats" id="ovS" hidden></div>
     <button id="ovB">Jogar</button>
   </div>
@@ -79,7 +79,7 @@ import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 document.getElementById('err').remove();
 const $=id=>document.getElementById(id);
 const COLORS=['#ff3b5c','#ffb020','#3dff8a','#3d7bff','#d84dff'];
-const N=5, GRID=20, TH=4, GROW=520, CS=5, FOV=45, TAN=Math.tan(FOV*Math.PI/360);
+const N=5, GRID=20, TH=4, GROW=520, FOV=45, TAN=Math.tan(FOV*Math.PI/360);
 
 // ---------- arena (fixa a partir do tamanho inicial da tela) ----------
 const W0=innerWidth, H0=innerHeight;
@@ -149,15 +149,6 @@ for(const z of [0,DZ]) rim.push(-AX,-AY,z,AX,-AY,z, AX,-AY,z,AX,AY,z, AX,AY,z,-A
 for(const [x,y] of [[-AX,-AY],[AX,-AY],[AX,AY],[-AX,AY]]) rim.push(x,y,0,x,y,DZ);
 inner.add(lines(rim,new THREE.Color('#bff4ff').multiplyScalar(2.2),.9));
 
-// ---------- camada de regiões (tinge regiões capturadas) ----------
-const NX=AX*2/CS, NY=AY*2/CS;
-const blocked=new Uint8Array(NX*NY), label=new Int32Array(NX*NY), stack=new Int32Array(NX*NY);
-const rc=document.createElement('canvas'); rc.width=NX; rc.height=NY;
-const rctx=rc.getContext('2d'), rimg=rctx.createImageData(NX,NY);
-const rtex=new THREE.CanvasTexture(rc); rtex.colorSpace=THREE.SRGBColorSpace;
-const regionMesh=new THREE.Mesh(new THREE.PlaneGeometry(AX*2,AY*2),new THREE.MeshBasicMaterial({map:rtex,transparent:true,depthWrite:false,side:THREE.DoubleSide}));
-regionMesh.position.z=.1; inner.add(regionMesh);
-
 // ---------- texturas das bolas ----------
 function seamTex(){
   const c=document.createElement('canvas');c.width=512;c.height=256;const x=c.getContext('2d');
@@ -187,7 +178,7 @@ const balls=COLORS.map((hex,i)=>{
   const spot=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.MeshBasicMaterial({map:GLOW,color:col,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide}));
   spot.position.z=.4; inner.add(spot); inner.add(mesh);
   const spin=new THREE.Vector3(Math.random()-.5,Math.random()-.5,Math.random()-.5).normalize();
-  return {i,hex,mesh,spot,spin,p:new THREE.Vector3(),v:new THREE.Vector3(),iso:false};
+  return {i,hex,mesh,halo,spot,spin,p:new THREE.Vector3(),v:new THREE.Vector3(),iso:false};
 });
 $('dots').innerHTML=COLORS.map(c=>`<i class="dot" style="--c:${c}"></i>`).join('');
 const dotEls=[...$('dots').children];
@@ -207,77 +198,90 @@ function wallMesh(m){
   g.add(new THREE.Mesh(wallGeo,m[0]),new THREE.Mesh(edgeGeoT,m[1]),new THREE.Mesh(edgeGeoB,m[1]));
   inner.add(g); return g;
 }
-function placeWall(g,ax,ay,bx,by){
-  g.position.set(ax,ay,0); g.rotation.z=Math.atan2(by-ay,bx-ax); g.scale.x=Math.max(.001,Math.hypot(bx-ax,by-ay));
+// Uma parede é perpendicular a uma face do cubo: "axis" é o eixo normal a essa face (0=x,1=y,2=z).
+// Ela atravessa o cubo inteiro ao longo de "axis" e, no plano da face (coordenadas u,v), é o segmento (ua,va)-(ub,vb).
+const LO=[-AX,-AY,0], HI=[AX,AY,DZ];
+const UV=a=>[(a+1)%3,(a+2)%3];
+const _D=new THREE.Vector3(),_Y=new THREE.Vector3(),_A=new THREE.Vector3(),_P=new THREE.Vector3();
+function placeWall(g,axis,ua,va,ub,vb){
+  const [u,v]=UV(axis);let len=Math.hypot(ub-ua,vb-va);
+  _D.set(0,0,0);if(len>1e-6){_D.setComponent(u,(ub-ua)/len);_D.setComponent(v,(vb-va)/len)}else _D.setComponent(u,1);
+  len=Math.max(len,.001);
+  _A.set(0,0,0).setComponent(axis,1);_Y.crossVectors(_A,_D);
+  _P.set(0,0,0).setComponent(u,ua).setComponent(v,va).setComponent(axis,LO[axis]);
+  g.matrixAutoUpdate=false;g.matrix.makeBasis(_D.multiplyScalar(len),_Y,_A).setPosition(_P);g.matrixWorldNeedsUpdate=true;
 }
 function setMats(g,m){g.children[0].material=m[0];g.children[1].material=m[1];g.children[2].material=m[1]}
 
-let walls=[], growth=null, fading=[];
+let walls=[], growth=null;
 const ghost=wallMesh(MAT.ghost); ghost.visible=false;
 
-function rayExtent(ox,oy,dx,dy){
-  let t=Infinity;
-  if(dx>0)t=Math.min(t,(AX-ox)/dx); else if(dx<0)t=Math.min(t,(-AX-ox)/dx);
-  if(dy>0)t=Math.min(t,(AY-oy)/dy); else if(dy<0)t=Math.min(t,(-AY-oy)/dy);
-  for(const w of walls){
-    const ex=w.bx-w.ax,ey=w.by-w.ay,den=dx*ey-dy*ex; if(Math.abs(den)<1e-9)continue;
-    const wx=w.ax-ox,wy=w.ay-oy,tt=(wx*ey-wy*ex)/den,u=(wx*dy-wy*dx)/den;
-    if(u>=-.002&&u<=1.002&&tt>=-.5)t=Math.min(t,Math.max(0,tt));
-  }
-  return t;
-}
-
-// ---------- regiões ----------
+// ---------- regiões (grade de voxels 3D) ----------
+const G=48, C=S/G, G3=G*G*G;
+const blocked=new Uint8Array(G3), label=new Int32Array(G3), stack=new Int32Array(G3);
+const vi=(c)=>c[0]+G*(c[1]+G*c[2]);
+const cellOf=(val,ax)=>Math.min(G-1,Math.max(0,Math.floor((val-LO[ax])/C)));
 function distSeg(px,py,ax,ay,bx,by){
   const ex=bx-ax,ey=by-ay,l=ex*ex+ey*ey;let t=l?((px-ax)*ex+(py-ay)*ey)/l:0;t=t<0?0:t>1?1:t;
   return Math.hypot(px-ax-t*ex,py-ay-t*ey);
 }
-function computeRegions(){
-  blocked.fill(0); label.fill(-1);
-  const ext=TH/2+CS*.75;
-  for(const w of walls){
-    const i0=Math.max(0,Math.floor((Math.min(w.ax,w.bx)-ext+AX)/CS)),i1=Math.min(NX-1,Math.floor((Math.max(w.ax,w.bx)+ext+AX)/CS));
-    const j0=Math.max(0,Math.floor((Math.min(w.ay,w.by)-ext+AY)/CS)),j1=Math.min(NY-1,Math.floor((Math.max(w.ay,w.by)+ext+AY)/CS));
-    for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++)
-      if(distSeg(-AX+(i+.5)*CS,-AY+(j+.5)*CS,w.ax,w.ay,w.bx,w.by)<ext)blocked[j*NX+i]=1;
+function rasterize(w){
+  const [u,v]=UV(w.axis),ext=TH/2+C*.75,c=[0,0,0];
+  const i0=cellOf(Math.min(w.ua,w.ub)-ext,u),i1=cellOf(Math.max(w.ua,w.ub)+ext,u);
+  const j0=cellOf(Math.min(w.va,w.vb)-ext,v),j1=cellOf(Math.max(w.va,w.vb)+ext,v);
+  for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++){
+    if(distSeg(LO[u]+(i+.5)*C,LO[v]+(j+.5)*C,w.ua,w.va,w.ub,w.vb)>=ext)continue;
+    c[u]=i;c[v]=j;for(let k=0;k<G;k++){c[w.axis]=k;blocked[vi(c)]=1}
   }
-  let n=0;
-  for(let s=0;s<NX*NY;s++){
+}
+function computeRegions(){
+  blocked.fill(0);label.fill(-1);
+  for(const w of walls)rasterize(w);
+  let n=0;const GG=G*G;
+  for(let s=0;s<G3;s++){
     if(blocked[s]||label[s]>=0)continue;
     let sp=0;stack[sp++]=s;label[s]=n;
-    while(sp){const c=stack[--sp],i=c%NX,j=(c-i)/NX;
-      for(const [ok,k] of [[i>0,c-1],[i<NX-1,c+1],[j>0,c-NX],[j<NY-1,c+NX]])
-        if(ok&&!blocked[k]&&label[k]<0){label[k]=n;stack[sp++]=k}}
+    while(sp){const q=stack[--sp],x=q%G,y=((q-x)/G)%G,z=(q-x-y*G)/GG;
+      if(x>0&&!blocked[q-1]&&label[q-1]<0){label[q-1]=n;stack[sp++]=q-1}
+      if(x<G-1&&!blocked[q+1]&&label[q+1]<0){label[q+1]=n;stack[sp++]=q+1}
+      if(y>0&&!blocked[q-G]&&label[q-G]<0){label[q-G]=n;stack[sp++]=q-G}
+      if(y<G-1&&!blocked[q+G]&&label[q+G]<0){label[q+G]=n;stack[sp++]=q+G}
+      if(z>0&&!blocked[q-GG]&&label[q-GG]<0){label[q-GG]=n;stack[sp++]=q-GG}
+      if(z<G-1&&!blocked[q+GG]&&label[q+GG]<0){label[q+GG]=n;stack[sp++]=q+GG}}
     n++;
   }
   return n;
 }
 function ballCell(b){
-  const i=Math.min(NX-1,Math.max(0,Math.floor((b.p.x+AX)/CS))),j=Math.min(NY-1,Math.max(0,Math.floor((b.p.y+AY)/CS)));
-  for(let r=0;r<8;r++)for(let dj=-r;dj<=r;dj++)for(let di=-r;di<=r;di++){
-    const ii=i+di,jj=j+dj;if(ii<0||jj<0||ii>=NX||jj>=NY)continue;const k=jj*NX+ii;if(!blocked[k])return label[k];
+  const c0=[cellOf(b.p.x,0),cellOf(b.p.y,1),cellOf(b.p.z,2)],c=[0,0,0];
+  for(let r=0;r<4;r++)for(let dz=-r;dz<=r;dz++)for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){
+    c[0]=c0[0]+dx;c[1]=c0[1]+dy;c[2]=c0[2]+dz;if(c.some(q=>q<0||q>=G))continue;
+    const k=vi(c);if(!blocked[k])return label[k];
   }
   return -1;
 }
+// a coluna de voxels ao longo de "axis" neste ponto da face está toda bloqueada? (uma parede atravessa esse ponto)
+function columnFull(axis,pu,pv){
+  const [u,v]=UV(axis),c=[0,0,0];c[u]=cellOf(pu,u);c[v]=cellOf(pv,v);
+  for(let k=0;k<G;k++){c[axis]=k;if(!blocked[vi(c)])return false}
+  return true;
+}
+// até onde a parede cresce a partir de (ou,ov) na direção (du,dv): até a borda do cubo ou outra parede que a corte inteira
+function rayExtent(axis,ou,ov,du,dv){
+  const [u,v]=UV(axis);let tB=Infinity;
+  if(du>0)tB=Math.min(tB,(HI[u]-ou)/du);else if(du<0)tB=Math.min(tB,(LO[u]-ou)/du);
+  if(dv>0)tB=Math.min(tB,(HI[v]-ov)/dv);else if(dv<0)tB=Math.min(tB,(LO[v]-ov)/dv);
+  if(columnFull(axis,ou,ov))return 0;
+  for(let t=C*.5;t<tB;t+=C*.5)if(columnFull(axis,ou+du*t,ov+dv*t))return t;
+  return Math.max(0,tB);
+}
 function evaluate(){
-  const n=computeRegions(), owner=new Int32Array(n).fill(-1), count=new Int32Array(n);
-  for(const b of balls){const l=ballCell(b);b.reg=l;if(l>=0){count[l]++;owner[l]=b.i}}
-  const rgb=COLORS.map(h=>{const c=new THREE.Color(h);return [c.r*255,c.g*255,c.b*255]});
-  const d=rimg.data;let free=0;
-  for(let j=0;j<NY;j++)for(let i=0;i<NX;i++){
-    const s=j*NX+i,o=((NY-1-j)*NX+i)*4,l=label[s];
-    let r=0,g=0,bb=0,a=0;
-    if(l>=0){
-      if(count[l]===1){[r,g,bb]=rgb[owner[l]];a=46}
-      else if(count[l]===0){a=150}
-      if(count[l]>0)free++;
-    }
-    d[o]=r;d[o+1]=g;d[o+2]=bb;d[o+3]=a;
-  }
-  rctx.putImageData(rimg,0,0); rtex.needsUpdate=true;
+  const n=computeRegions(),count=new Int32Array(n);
+  for(const b of balls){b.reg=ballCell(b);if(b.reg>=0)count[b.reg]++}
+  let used=0;for(let s=0;s<G3;s++){const l=label[s];if(l>=0&&count[l]>0)used++}
   let iso=0;
   for(const b of balls){b.iso=b.reg>=0&&count[b.reg]===1;dotEls[b.i].classList.toggle('on',b.iso);if(b.iso)iso++}
-  game.area=Math.round(free/(NX*NY)*100);
+  game.area=Math.round(used/G3*100);
   if(iso===N&&game.state==='play')win();
 }
 
@@ -362,29 +366,30 @@ $('ovB').onclick=()=>{
 $('restart').onclick=()=>{if(game.state==='play'){startLevel();beep(330,.08,'square',.04)}};
 
 // ---------- crescimento da parede ----------
-function launch(ox,oy,dx,dy){
+function launch(axis,ou,ov,du,dv){
   const halves=[1,-1].map(s=>{
-    const target=rayExtent(ox,oy,dx*s,dy*s);
-    const mesh=wallMesh(MAT.grow);placeWall(mesh,ox,oy,ox+dx*s*.001,oy+dy*s*.001);
-    return {s,len:0,target,alive:true,done:false,mesh};
+    const target=rayExtent(axis,ou,ov,du*s,dv*s);
+    const mesh=wallMesh(MAT.grow);placeWall(mesh,axis,ou,ov,ou+du*s*.001,ov+dv*s*.001);
+    return {s,len:0,target,done:false,mesh};
   });
-  growth={ox,oy,dx,dy,halves};game.used++;hud();beep(880,.09,'square',.035,1200);
+  if(halves.every(h=>h.target<2)){for(const h of halves)inner.remove(h.mesh);return}
+  growth={axis,ou,ov,du,dv,halves};game.used++;hud();beep(880,.09,'square',.035,1200);
   $('hint').style.opacity=0;
 }
-function halfSeg(h){const g=growth;return [g.ox,g.oy,g.ox+g.dx*h.s*h.len,g.oy+g.dy*h.s*h.len]}
+function halfSeg(h){const g=growth;return [g.ou,g.ov,g.ou+g.du*h.s*h.len,g.ov+g.dv*h.s*h.len]}
 function updateGrowth(dt){
   if(!growth)return;
   for(const h of growth.halves){
-    if(!h.alive||h.done)continue;
+    if(h.done)continue;
     h.len=Math.min(h.target,h.len+GROW*dt);
-    const [ax,ay,bx,by]=halfSeg(h);placeWall(h.mesh,ax,ay,bx,by);
+    const [ua,va,ub,vb]=halfSeg(h);placeWall(h.mesh,growth.axis,ua,va,ub,vb);
     if(h.len>=h.target){h.done=true;beep(520,.06,'triangle',.03,700)}
   }
   // a parede só fica firme quando as duas metades se fecham
   if(growth.halves.every(h=>h.done)){
     for(const h of growth.halves){
-      const [ax,ay,bx,by]=halfSeg(h);setMats(h.mesh,MAT.solid);
-      if(h.len>.5)walls.push({ax,ay,bx,by,mesh:h.mesh});else inner.remove(h.mesh);
+      const [ua,va,ub,vb]=halfSeg(h);setMats(h.mesh,MAT.solid);
+      if(h.len>.5)walls.push({axis:growth.axis,ua,va,ub,vb,mesh:h.mesh});else inner.remove(h.mesh);
     }
     growth=null;beep(440,.14,'triangle',.06,660);evaluate();
   }
@@ -392,7 +397,7 @@ function updateGrowth(dt){
 // bola acertou a parede antes de ela se fechar: a parede inteira se estilhaça
 function breakWall(){
   for(const h of growth.halves){
-    if(h.len>.5){const [ax,ay,bx,by]=halfSeg(h);spawnShards(ax,ay,bx,by)}
+    if(h.len>.5){const [ua,va,ub,vb]=halfSeg(h);spawnShards(growth.axis,ua,va,ub,vb)}
     inner.remove(h.mesh);
   }
   growth=null;glassSound();
@@ -402,20 +407,20 @@ function breakWall(){
 const shardGeo=new THREE.TetrahedronGeometry(1);
 const shardMat=new THREE.MeshBasicMaterial({color:new THREE.Color('#ffd9a0').multiplyScalar(2.2),transparent:true,blending:THREE.AdditiveBlending,depthWrite:false});
 let shards=[];
-function spawnShards(ax,ay,bx,by){
-  const len=Math.hypot(bx-ax,by-ay),n=Math.min(70,8+Math.round(len/8)),nx=-(by-ay)/(len||1),ny=(bx-ax)/(len||1);
+function spawnShards(axis,ua,va,ub,vb){
+  const [u,v]=UV(axis),len=Math.hypot(ub-ua,vb-va),n=Math.min(70,8+Math.round(len/8)),nu=-(vb-va)/(len||1),nv=(ub-ua)/(len||1);
   for(let k=0;k<n;k++){
     const t=Math.random(),m=new THREE.Mesh(shardGeo,shardMat.clone());
-    m.position.set(ax+(bx-ax)*t,ay+(by-ay)*t,Math.random()*DZ);m.scale.setScalar(1.5+Math.random()*4);
-    m.rotation.set(Math.random()*6,Math.random()*6,Math.random()*6);
-    const side=Math.random()<.5?-1:1,sp=60+Math.random()*200;
-    const v=new THREE.Vector3(nx*side*sp+(Math.random()-.5)*80,ny*side*sp+(Math.random()-.5)*80,(Math.random()-.3)*120);
-    inner.add(m);shards.push({m,v,life:.9+Math.random()*.6,max:1.5,spin:new THREE.Vector3(Math.random()*9,Math.random()*9,Math.random()*9)});
+    m.position.setComponent(u,ua+(ub-ua)*t).setComponent(v,va+(vb-va)*t).setComponent(axis,LO[axis]+Math.random()*S);
+    m.scale.setScalar(1.5+Math.random()*4);m.rotation.set(Math.random()*6,Math.random()*6,Math.random()*6);
+    const side=Math.random()<.5?-1:1,sp=60+Math.random()*200,vel=new THREE.Vector3((Math.random()-.5)*80,(Math.random()-.5)*80,(Math.random()-.5)*80);
+    vel.setComponent(u,vel.getComponent(u)+nu*side*sp).setComponent(v,vel.getComponent(v)+nv*side*sp);
+    inner.add(m);shards.push({m,v:vel,life:.9+Math.random()*.6,max:1.5,spin:new THREE.Vector3(Math.random()*9,Math.random()*9,Math.random()*9)});
   }
 }
 function updateShards(dt){
   for(let i=shards.length-1;i>=0;i--){
-    const s=shards[i];s.life-=dt;s.v.z-=260*dt;s.m.position.addScaledVector(s.v,dt);
+    const s=shards[i];s.life-=dt;s.v.z-=160*dt;s.m.position.addScaledVector(s.v,dt);
     s.m.rotation.x+=s.spin.x*dt;s.m.rotation.y+=s.spin.y*dt;s.m.rotation.z+=s.spin.z*dt;
     s.m.material.opacity=Math.max(0,s.life/s.max);
     if(s.life<=0){inner.remove(s.m);s.m.material.dispose();shards.splice(i,1)}
@@ -423,14 +428,15 @@ function updateShards(dt){
 }
 
 // ---------- física ----------
-function hitSeg(b,ax,ay,bx,by){
-  const p=b.p,v=b.v,ex=bx-ax,ey=by-ay,l=ex*ex+ey*ey;
-  let t=l?((p.x-ax)*ex+(p.y-ay)*ey)/l:0;t=t<0?0:t>1?1:t;
-  let nx=p.x-(ax+t*ex),ny=p.y-(ay+t*ey);const dist=Math.hypot(nx,ny),min=R+TH/2;
+function hitSeg(b,axis,ax,ay,bx,by){
+  const [u,v]=UV(axis),p=b.p,vel=b.v,pu=p.getComponent(u),pv=p.getComponent(v),ex=bx-ax,ey=by-ay,l=ex*ex+ey*ey;
+  let t=l?((pu-ax)*ex+(pv-ay)*ey)/l:0;t=t<0?0:t>1?1:t;
+  let nx=pu-(ax+t*ex),ny=pv-(ay+t*ey);const dist=Math.hypot(nx,ny),min=R+TH/2;
   if(dist>=min)return false;
   if(dist<1e-6){nx=-ey;ny=ex;const m=Math.hypot(nx,ny)||1;nx/=m;ny/=m}else{nx/=dist;ny/=dist}
-  p.x+=nx*(min-dist);p.y+=ny*(min-dist);
-  const vn=v.x*nx+v.y*ny;if(vn<0){v.x-=2*vn*nx;v.y-=2*vn*ny}
+  p.setComponent(u,pu+nx*(min-dist));p.setComponent(v,pv+ny*(min-dist));
+  const vu=vel.getComponent(u),vv=vel.getComponent(v),vn=vu*nx+vv*ny;
+  if(vn<0){vel.setComponent(u,vu-2*vn*nx);vel.setComponent(v,vv-2*vn*ny)}
   return true;
 }
 const tmp=new THREE.Vector3();
@@ -443,49 +449,69 @@ function step(dt){
       const o=(2*R-d)/2;a.p.addScaledVector(tmp,-o);c.p.addScaledVector(tmp,o);}
   }
   for(const b of balls){
-    for(const w of walls)hitSeg(b,w.ax,w.ay,w.bx,w.by);
+    for(const w of walls)hitSeg(b,w.axis,w.ua,w.va,w.ub,w.vb);
     if(growth)for(const h of growth.halves){
       if(h.len<.5)continue;
-      const [ax,ay,bx,by]=halfSeg(h);
-      if(hitSeg(b,ax,ay,bx,by)&&game.state==='play'){breakWall();break}
+      const [ua,va,ub,vb]=halfSeg(h);
+      if(hitSeg(b,growth.axis,ua,va,ub,vb)&&game.state==='play'){breakWall();break}
     }
     const p=b.p,v=b.v;
-    if(p.x<-AX+R){p.x=-AX+R;v.x=Math.abs(v.x)}else if(p.x>AX-R){p.x=AX-R;v.x=-Math.abs(v.x)}
-    if(p.y<-AY+R){p.y=-AY+R;v.y=Math.abs(v.y)}else if(p.y>AY-R){p.y=AY-R;v.y=-Math.abs(v.y)}
-    if(p.z<R){p.z=R;v.z=Math.abs(v.z)}else if(p.z>DZ-R){p.z=DZ-R;v.z=-Math.abs(v.z)}
+    for(let a=0;a<3;a++){
+      const x=p.getComponent(a);
+      if(x<LO[a]+R){p.setComponent(a,LO[a]+R);v.setComponent(a,Math.abs(v.getComponent(a)))}
+      else if(x>HI[a]-R){p.setComponent(a,HI[a]-R);v.setComponent(a,-Math.abs(v.getComponent(a)))}
+    }
   }
 }
 
-// ---------- entrada (arrasto) ----------
-const ray=new THREE.Raycaster(),plane=new THREE.Plane(),ndc=new THREE.Vector2(),nrm=new THREE.Vector3();
-// o arrasto é projetado no plano horizontal do meio do cubo (no referencial do cubo, que está girando)
-function floorAt(e){
+// ---------- entrada (arrasto sobre a face do cubo que está de frente) ----------
+const ray=new THREE.Raycaster(),ndc=new THREE.Vector2(),invM=new THREE.Matrix4();
+function localRay(e){
   const r=canvas.getBoundingClientRect();ndc.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);
-  ray.setFromCamera(ndc,camera);nrm.set(0,0,1).applyQuaternion(cube.quaternion);
-  if(Math.abs(nrm.dot(ray.ray.direction))<.12)return null;
-  plane.setFromNormalAndCoplanarPoint(nrm,cube.position);
-  const out=new THREE.Vector3();if(!ray.ray.intersectPlane(plane,out))return null;
-  return inner.worldToLocal(out);
+  ray.setFromCamera(ndc,camera);inner.updateMatrixWorld();invM.copy(inner.matrixWorld).invert();
+  return {o:ray.ray.origin.clone().applyMatrix4(invM),d:ray.ray.direction.clone().transformDirection(invM)};
+}
+// primeira face do cubo atravessada pelo raio do dedo
+function faceHit(o,d){
+  let tmin=-Infinity,tmax=Infinity,axis=-1,c=0;
+  for(let a=0;a<3;a++){
+    const oa=o.getComponent(a),da=d.getComponent(a);
+    if(Math.abs(da)<1e-9){if(oa<LO[a]||oa>HI[a])return null;continue}
+    let t1=(LO[a]-oa)/da,t2=(HI[a]-oa)/da,c1=LO[a];
+    if(t1>t2){[t1,t2]=[t2,t1];c1=HI[a]}
+    if(t1>tmin){tmin=t1;axis=a;c=c1}
+    tmax=Math.min(tmax,t2);
+  }
+  if(axis<0||tmin>tmax||tmax<0)return null;
+  return {axis,c,p:o.clone().addScaledVector(d,tmin)};
+}
+// ponto do dedo no plano (infinito) da face escolhida, na orientação atual do cubo
+function onFace(e,axis,c){
+  const {o,d}=localRay(e),da=d.getComponent(axis);
+  if(Math.abs(da)<.06)return null;
+  const t=(c-o.getComponent(axis))/da;if(t<0)return null;
+  return o.addScaledVector(d,t);
 }
 let drag=null;
 function dirOf(e){
-  const q=floorAt(e);if(!q)return null;const dx=q.x-drag.x,dy=q.y-drag.y,l=Math.hypot(dx,dy);
-  return l<14?null:{dx:dx/l,dy:dy/l};
+  const q=onFace(e,drag.axis,drag.c);if(!q)return null;const [u,v]=UV(drag.axis);
+  const du=q.getComponent(u)-drag.u,dv=q.getComponent(v)-drag.v,l=Math.hypot(du,dv);
+  return l<14?null:{du:du/l,dv:dv/l};
 }
 canvas.addEventListener('pointerdown',e=>{
   if(game.state!=='play'||growth)return;
-  const p=floorAt(e);if(!p||Math.abs(p.x)>AX-1||Math.abs(p.y)>AY-1)return;
-  drag={x:p.x,y:p.y,id:e.pointerId};canvas.setPointerCapture(e.pointerId);
+  const {o,d}=localRay(e),f=faceHit(o,d);if(!f)return;const [u,v]=UV(f.axis);
+  drag={axis:f.axis,c:f.c,u:f.p.getComponent(u),v:f.p.getComponent(v),id:e.pointerId};canvas.setPointerCapture(e.pointerId);
 });
 canvas.addEventListener('pointermove',e=>{
   if(!drag||e.pointerId!==drag.id)return;const d=dirOf(e);
   if(!d){ghost.visible=false;return}
-  const t1=rayExtent(drag.x,drag.y,d.dx,d.dy),t2=rayExtent(drag.x,drag.y,-d.dx,-d.dy);
-  placeWall(ghost,drag.x-d.dx*t2,drag.y-d.dy*t2,drag.x+d.dx*t1,drag.y+d.dy*t1);ghost.visible=true;
+  const t1=rayExtent(drag.axis,drag.u,drag.v,d.du,d.dv),t2=rayExtent(drag.axis,drag.u,drag.v,-d.du,-d.dv);
+  placeWall(ghost,drag.axis,drag.u-d.du*t2,drag.v-d.dv*t2,drag.u+d.du*t1,drag.v+d.dv*t1);ghost.visible=true;
 });
 function endDrag(e,ok){
   if(!drag||e.pointerId!==drag.id)return;const d=ok&&dirOf(e);ghost.visible=false;
-  if(d&&game.state==='play'&&!growth)launch(drag.x,drag.y,d.dx,d.dy);drag=null;
+  if(d&&game.state==='play'&&!growth)launch(drag.axis,drag.u,drag.v,d.du,d.dv);drag=null;
 }
 canvas.addEventListener('pointerup',e=>endDrag(e,true));
 canvas.addEventListener('pointercancel',e=>endDrag(e,false));
@@ -511,9 +537,9 @@ function frame(now){
     b.mesh.position.copy(b.p);b.mesh.rotateOnAxis(b.spin,dt*2.2);
     const h=b.p.z/DZ;b.spot.position.set(b.p.x,b.p.y,.4);b.spot.scale.setScalar(R*(2.4+h*2.2));b.spot.material.opacity=.75-h*.5;
     b.mesh.material.emissiveIntensity=3+Math.sin(now/260+b.i*1.3)*.6;
+    // bola isolada ganha um halo maior e pulsante
+    const hs=b.iso?R*(7+Math.sin(now/180+b.i)*1.2):R*5;b.halo.scale.setScalar(hs);b.halo.material.opacity=b.iso?.85:.55;
   }
-  for(let i=fading.length-1;i>=0;i--){const f=fading[i];f.t-=dt;f.g.children[0].material=MAT.dead[0];f.g.visible=Math.floor(f.t*16)%2===0;
-    if(f.t<=0){inner.remove(f.g);fading.splice(i,1)}}
   updateShards(dt);
   composer.render();requestAnimationFrame(frame);
 }
