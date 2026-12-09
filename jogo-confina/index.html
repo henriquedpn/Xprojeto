@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Confina 3D</title>
+<meta name="claude:search" content="Jogo 3D de arcade em que cinco bolas metálicas coloridas, com luz interna, quicam dentro de uma caixa escura com grade de neon brilhante. O jogador arrasta o dedo para erguer paredes finas de altura total e precisa separar cada bola em uma região própria. Lembra jogos de cercar e dividir o espaço, no estilo quebra-cabeça de reflexo, com níveis cada vez mais rápidos.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: arcade noturno, preciso, sem ruído — a caixa de luz é o protagonista.
+   IDEA: um tanque de contenção de laboratório: grade de calibração, paredes de energia.
+   PICTURE: a própria arena 3D em tela cheia, vista de cima, em perspectiva.
+   COLOUR and TYPE: fundo quase preto azulado, grade ciano, bolas em 5 cores puras; Chakra Petch.
+   LAYOUT: tela fixa; HUD fino no topo, dica embaixo, cartões centrais para início/vitória/derrota. */
+:root{color-scheme:dark;--bg:#03050b;--ink:#e6f6ff;--dim:#7fa3b8;--cy:#29d9ff;--panel:rgba(6,14,26,.78)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);overflow:hidden;font:16px/1.4 "Chakra Petch",system-ui,sans-serif;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.hud{position:fixed;left:0;right:0;top:0;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;pointer-events:none}
+.hud>*{pointer-events:auto}
+.brand{font-weight:700;font-size:18px;letter-spacing:.02em;white-space:nowrap}
+.brand small{display:block;font-weight:500;font-size:13px;color:var(--dim)}
+.dots{display:flex;gap:8px}
+.dot{width:16px;height:16px;border-radius:50%;border:2px solid var(--c);opacity:.45;transition:.25s}
+.dot.on{background:var(--c);opacity:1;box-shadow:0 0 12px var(--c)}
+.right{display:flex;align-items:center;gap:12px;white-space:nowrap;font-size:14px}
+.lives{color:#ff6b86;letter-spacing:2px;font-size:15px}
+button{font:inherit;font-weight:700;color:var(--bg);background:var(--cy);border:0;border-radius:10px;min-height:44px;padding:0 18px;cursor:pointer;box-shadow:0 0 18px rgba(41,217,255,.45)}
+button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+button.ghost{background:transparent;color:var(--ink);border:1px solid rgba(41,217,255,.5);box-shadow:none;min-width:44px;padding:0 12px}
+.hint{position:fixed;left:50%;bottom:max(14px,env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--panel);border:1px solid rgba(41,217,255,.25);padding:8px 14px;border-radius:999px;font-size:14px;color:var(--dim);white-space:nowrap;pointer-events:none;transition:opacity .4s}
+.ov{position:fixed;inset:0;display:grid;place-items:center;padding:20px;background:rgba(2,4,10,.45);transition:opacity .3s}
+.ov[hidden]{display:none}
+.card{max-width:380px;width:100%;background:var(--panel);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid rgba(41,217,255,.35);border-radius:16px;padding:24px;text-align:center;box-shadow:0 0 40px rgba(41,217,255,.15)}
+.card h1{margin:0 0 8px;font-size:34px;line-height:1.05}
+.card p{margin:0 0 18px;color:var(--dim);font-size:16px}
+.stats{display:flex;justify-content:center;gap:22px;margin:0 0 18px}
+.stats b{display:block;font-size:26px;color:var(--ink)}
+.stats span{font-size:13px;color:var(--dim)}
+#err{position:fixed;inset:auto 0 40% 0;text-align:center;color:var(--dim)}
+@media(max-width:520px){.brand small{display:none}.right .walls{display:none}.dots{gap:6px}.dot{width:13px;height:13px}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="err">Carregando o motor 3D…</div>
+<div class="hud">
+  <div class="brand">Confina <small id="lvl">Nível 1</small></div>
+  <div class="dots" id="dots" aria-label="Bolas isoladas"></div>
+  <div class="right">
+    <span class="lives" id="lives" aria-label="Vidas"></span>
+    <span class="walls" id="walls">0 paredes</span>
+    <button class="ghost" id="restart" aria-label="Reiniciar nível" title="Reiniciar nível">↻</button>
+  </div>
+</div>
+<div class="hint" id="hint">Arraste o dedo para erguer uma parede</div>
+
+<div class="ov" id="ov">
+  <div class="card">
+    <h1 id="ovT">Confina</h1>
+    <p id="ovP">Arraste o dedo para erguer uma parede de energia na direção do arrasto. Ela cresce até encontrar outra parede. Se uma bola tocar a parede enquanto ela cresce, você perde uma vida. Isole cada uma das 5 bolas em sua própria região.</p>
+    <div class="stats" id="ovS" hidden></div>
+    <button id="ovB">Jogar</button>
+  </div>
+</div>
+
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
+import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
+import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
+import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
+import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+{
+document.getElementById('err').remove();
+const $=id=>document.getElementById(id);
+const COLORS=['#ff3b5c','#ffb020','#3dff8a','#3d7bff','#d84dff'];
+const N=5, GRID=20, TH=4, GROW=520, CS=5, FOV=45, TAN=Math.tan(FOV*Math.PI/360);
+
+// ---------- arena (fixa a partir do tamanho inicial da tela) ----------
+const W0=innerWidth, H0=innerHeight;
+const snap=v=>Math.max(GRID*4,Math.floor(v/GRID)*GRID);
+const DZ=Math.min(220,Math.max(100,snap(Math.min(W0,H0)*0.3)));
+const d0=H0/(2*TAN), sc=(d0-DZ)/d0;
+const AX=Math.min(700,snap((W0/2-14)*sc)), AY=Math.min(600,snap((H0/2-60)*sc));
+const R=Math.round(Math.min(22,Math.max(12,Math.min(AX,AY)*0.07)));
+
+// ---------- renderer / cena ----------
+const canvas=$('c');
+const renderer=new THREE.WebGLRenderer({canvas,antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.toneMapping=THREE.ACESFilmicToneMapping; renderer.toneMappingExposure=1.05;
+const scene=new THREE.Scene(); scene.background=new THREE.Color('#03050b');
+const pm=new THREE.PMREMGenerator(renderer);
+scene.environment=pm.fromScene(new RoomEnvironment(),0.04).texture;
+const camera=new THREE.PerspectiveCamera(FOV,1,1,5000);
+camera.up.set(0,1,0);
+scene.add(new THREE.HemisphereLight('#8fdcff','#05070d',0.08));
+const key=new THREE.DirectionalLight('#ffffff',0.6); key.position.set(-1,1.5,3); scene.add(key);
+
+const composer=new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene,camera));
+const bloom=new UnrealBloomPass(new THREE.Vector2(1,1),0.75,0.45,0.8);
+composer.addPass(bloom); composer.addPass(new OutputPass());
+
+function fit(){
+  const w=innerWidth,h=innerHeight,a=w/h;
+  camera.aspect=a;
+  const d=DZ+Math.max((AY+56)/TAN,(AX+16)/(TAN*a));
+  camera.position.set(0,0,d); camera.lookAt(0,0,0); camera.updateProjectionMatrix();
+  renderer.setSize(w,h,false); composer.setSize(w,h); bloom.setSize(w,h);
+}
+addEventListener('resize',fit);
+
+// ---------- caixa, grade brilhante ----------
+const boxMat=new THREE.MeshStandardMaterial({color:'#060a14',metalness:0,roughness:.85,envMapIntensity:0,side:THREE.DoubleSide});
+const floor=new THREE.Mesh(new THREE.PlaneGeometry(AX*2,AY*2),boxMat); scene.add(floor);
+const sideGeo=[[new THREE.PlaneGeometry(DZ,AY*2).rotateY(Math.PI/2),-AX,0],[new THREE.PlaneGeometry(DZ,AY*2).rotateY(-Math.PI/2),AX,0],
+  [new THREE.PlaneGeometry(AX*2,DZ).rotateX(-Math.PI/2),0,-AY],[new THREE.PlaneGeometry(AX*2,DZ).rotateX(Math.PI/2),0,AY]];
+for(const [g,x,y] of sideGeo){const m=new THREE.Mesh(g,boxMat);m.position.set(x,y,DZ/2);scene.add(m)}
+
+function lines(pts,color,op){
+  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(pts,3));
+  return new THREE.LineSegments(g,new THREE.LineBasicMaterial({color,transparent:true,opacity:op,blending:THREE.AdditiveBlending,depthWrite:false}));
+}
+const fl=[],sd=[];
+for(let x=-AX;x<=AX;x+=GRID) fl.push(x,-AY,.2,x,AY,.2);
+for(let y=-AY;y<=AY;y+=GRID) fl.push(-AX,y,.2,AX,y,.2);
+for(let y=-AY;y<=AY;y+=GRID) for(const x of [-AX,AX]) sd.push(x,y,0,x,y,DZ);
+for(let x=-AX;x<=AX;x+=GRID) for(const y of [-AY,AY]) sd.push(x,y,0,x,y,DZ);
+for(let z=GRID;z<DZ;z+=GRID) sd.push(-AX,-AY,z,AX,-AY,z, AX,-AY,z,AX,AY,z, AX,AY,z,-AX,AY,z, -AX,AY,z,-AX,-AY,z);
+const cyan=new THREE.Color('#29d9ff');
+scene.add(lines(fl,cyan.clone().multiplyScalar(1.6),.6));
+scene.add(lines(sd,cyan.clone().multiplyScalar(1.2),.22));
+const rim=[];
+for(const z of [0,DZ]) rim.push(-AX,-AY,z,AX,-AY,z, AX,-AY,z,AX,AY,z, AX,AY,z,-AX,AY,z, -AX,AY,z,-AX,-AY,z);
+for(const [x,y] of [[-AX,-AY],[AX,-AY],[AX,AY],[-AX,AY]]) rim.push(x,y,0,x,y,DZ);
+scene.add(lines(rim,new THREE.Color('#bff4ff').multiplyScalar(3),1));
+
+// ---------- camada de regiões (tinge regiões capturadas) ----------
+const NX=AX*2/CS, NY=AY*2/CS;
+const blocked=new Uint8Array(NX*NY), label=new Int32Array(NX*NY), stack=new Int32Array(NX*NY);
+const rc=document.createElement('canvas'); rc.width=NX; rc.height=NY;
+const rctx=rc.getContext('2d'), rimg=rctx.createImageData(NX,NY);
+const rtex=new THREE.CanvasTexture(rc); rtex.colorSpace=THREE.SRGBColorSpace;
+const regionMesh=new THREE.Mesh(new THREE.PlaneGeometry(AX*2,AY*2),new THREE.MeshBasicMaterial({map:rtex,transparent:true,depthWrite:false}));
+regionMesh.position.z=.1; scene.add(regionMesh);
+
+// ---------- texturas das bolas ----------
+function seamTex(){
+  const c=document.createElement('canvas');c.width=512;c.height=256;const x=c.getContext('2d');
+  x.fillStyle='#000';x.fillRect(0,0,512,256);
+  x.strokeStyle='#fff';x.shadowColor='#fff';x.shadowBlur=10;
+  x.lineWidth=6;x.beginPath();x.moveTo(0,128);x.lineTo(512,128);x.stroke();
+  x.lineWidth=3;for(const y of [70,186]){x.beginPath();x.moveTo(0,y);x.lineTo(512,y);x.stroke()}
+  for(let i=0;i<8;i++){const px=i*64+32;x.beginPath();x.arc(px,128,10,0,7);x.stroke()}
+  const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return t;
+}
+function glowTex(){
+  const c=document.createElement('canvas');c.width=c.height=128;const x=c.getContext('2d');
+  const g=x.createRadialGradient(64,64,0,64,64,64);
+  g.addColorStop(0,'rgba(255,255,255,1)');g.addColorStop(.25,'rgba(255,255,255,.55)');g.addColorStop(1,'rgba(255,255,255,0)');
+  x.fillStyle=g;x.fillRect(0,0,128,128);return new THREE.CanvasTexture(c);
+}
+const SEAM=seamTex(), GLOW=glowTex();
+const sphereGeo=new THREE.SphereGeometry(R,48,32);
+
+const balls=COLORS.map((hex,i)=>{
+  const col=new THREE.Color(hex);
+  const mesh=new THREE.Mesh(sphereGeo,new THREE.MeshPhysicalMaterial({color:col,metalness:1,roughness:.2,clearcoat:1,clearcoatRoughness:.1,
+    envMapIntensity:1.3,emissive:col,emissiveMap:SEAM,emissiveIntensity:3.2}));
+  const light=new THREE.PointLight(col,34,R*14,1); mesh.add(light);
+  const halo=new THREE.Sprite(new THREE.SpriteMaterial({map:GLOW,color:col,transparent:true,opacity:.55,blending:THREE.AdditiveBlending,depthWrite:false}));
+  halo.scale.setScalar(R*4.2); mesh.add(halo);
+  const spot=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.MeshBasicMaterial({map:GLOW,color:col,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false}));
+  spot.position.z=.4; scene.add(spot); scene.add(mesh);
+  const spin=new THREE.Vector3(Math.random()-.5,Math.random()-.5,Math.random()-.5).normalize();
+  return {i,hex,mesh,spot,spin,p:new THREE.Vector3(),v:new THREE.Vector3(),iso:false};
+});
+$('dots').innerHTML=COLORS.map(c=>`<i class="dot" style="--c:${c}"></i>`).join('');
+const dotEls=[...$('dots').children];
+
+// ---------- paredes ----------
+const wallGeo=new THREE.BoxGeometry(1,TH,DZ).translate(.5,0,DZ/2);
+const edgeGeoT=new THREE.BoxGeometry(1,TH*1.3,2).translate(.5,0,DZ-1);
+const edgeGeoB=new THREE.BoxGeometry(1,TH*1.3,2).translate(.5,0,1);
+function wallMats(hex,op){
+  const c=new THREE.Color(hex);
+  return [new THREE.MeshStandardMaterial({color:c,emissive:c,emissiveIntensity:.12,transparent:true,opacity:op,depthWrite:false,side:THREE.DoubleSide,metalness:.2,roughness:.3,envMapIntensity:.2}),
+          new THREE.MeshBasicMaterial({color:c.clone().multiplyScalar(3.2),transparent:true,opacity:Math.min(1,op*5)})];
+}
+const MAT={solid:wallMats('#7fdcff',.16),grow:wallMats('#ffc24a',.22),ghost:wallMats('#ffffff',.07),dead:wallMats('#ff3355',.3)};
+function wallMesh(m){
+  const g=new THREE.Group();
+  g.add(new THREE.Mesh(wallGeo,m[0]),new THREE.Mesh(edgeGeoT,m[1]),new THREE.Mesh(edgeGeoB,m[1]));
+  scene.add(g); return g;
+}
+function placeWall(g,ax,ay,bx,by){
+  g.position.set(ax,ay,0); g.rotation.z=Math.atan2(by-ay,bx-ax); g.scale.x=Math.max(.001,Math.hypot(bx-ax,by-ay));
+}
+function setMats(g,m){g.children[0].material=m[0];g.children[1].material=m[1];g.children[2].material=m[1]}
+
+let walls=[], growth=null, fading=[];
+const ghost=wallMesh(MAT.ghost); ghost.visible=false;
+
+function rayExtent(ox,oy,dx,dy){
+  let t=Infinity;
+  if(dx>0)t=Math.min(t,(AX-ox)/dx); else if(dx<0)t=Math.min(t,(-AX-ox)/dx);
+  if(dy>0)t=Math.min(t,(AY-oy)/dy); else if(dy<0)t=Math.min(t,(-AY-oy)/dy);
+  for(const w of walls){
+    const ex=w.bx-w.ax,ey=w.by-w.ay,den=dx*ey-dy*ex; if(Math.abs(den)<1e-9)continue;
+    const wx=w.ax-ox,wy=w.ay-oy,tt=(wx*ey-wy*ex)/den,u=(wx*dy-wy*dx)/den;
+    if(u>=-.002&&u<=1.002&&tt>=-.5)t=Math.min(t,Math.max(0,tt));
+  }
+  return t;
+}
+
+// ---------- regiões ----------
+function distSeg(px,py,ax,ay,bx,by){
+  const ex=bx-ax,ey=by-ay,l=ex*ex+ey*ey;let t=l?((px-ax)*ex+(py-ay)*ey)/l:0;t=t<0?0:t>1?1:t;
+  return Math.hypot(px-ax-t*ex,py-ay-t*ey);
+}
+function computeRegions(){
+  blocked.fill(0); label.fill(-1);
+  const ext=TH/2+CS*.75;
+  for(const w of walls){
+    const i0=Math.max(0,Math.floor((Math.min(w.ax,w.bx)-ext+AX)/CS)),i1=Math.min(NX-1,Math.floor((Math.max(w.ax,w.bx)+ext+AX)/CS));
+    const j0=Math.max(0,Math.floor((Math.min(w.ay,w.by)-ext+AY)/CS)),j1=Math.min(NY-1,Math.floor((Math.max(w.ay,w.by)+ext+AY)/CS));
+    for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++)
+      if(distSeg(-AX+(i+.5)*CS,-AY+(j+.5)*CS,w.ax,w.ay,w.bx,w.by)<ext)blocked[j*NX+i]=1;
+  }
+  let n=0;
+  for(let s=0;s<NX*NY;s++){
+    if(blocked[s]||label[s]>=0)continue;
+    let sp=0;stack[sp++]=s;label[s]=n;
+    while(sp){const c=stack[--sp],i=c%NX,j=(c-i)/NX;
+      for(const [ok,k] of [[i>0,c-1],[i<NX-1,c+1],[j>0,c-NX],[j<NY-1,c+NX]])
+        if(ok&&!blocked[k]&&label[k]<0){label[k]=n;stack[sp++]=k}}
+    n++;
+  }
+  return n;
+}
+function ballCell(b){
+  const i=Math.min(NX-1,Math.max(0,Math.floor((b.p.x+AX)/CS))),j=Math.min(NY-1,Math.max(0,Math.floor((b.p.y+AY)/CS)));
+  for(let r=0;r<8;r++)for(let dj=-r;dj<=r;dj++)for(let di=-r;di<=r;di++){
+    const ii=i+di,jj=j+dj;if(ii<0||jj<0||ii>=NX||jj>=NY)continue;const k=jj*NX+ii;if(!blocked[k])return label[k];
+  }
+  return -1;
+}
+function evaluate(){
+  const n=computeRegions(), owner=new Int32Array(n).fill(-1), count=new Int32Array(n);
+  for(const b of balls){const l=ballCell(b);b.reg=l;if(l>=0){count[l]++;owner[l]=b.i}}
+  const rgb=COLORS.map(h=>{const c=new THREE.Color(h);return [c.r*255,c.g*255,c.b*255]});
+  const d=rimg.data;let free=0;
+  for(let j=0;j<NY;j++)for(let i=0;i<NX;i++){
+    const s=j*NX+i,o=((NY-1-j)*NX+i)*4,l=label[s];
+    let r=0,g=0,bb=0,a=0;
+    if(l>=0){
+      if(count[l]===1){[r,g,bb]=rgb[owner[l]];a=46}
+      else if(count[l]===0){a=150}
+      if(count[l]>0)free++;
+    }
+    d[o]=r;d[o+1]=g;d[o+2]=bb;d[o+3]=a;
+  }
+  rctx.putImageData(rimg,0,0); rtex.needsUpdate=true;
+  let iso=0;
+  for(const b of balls){b.iso=b.reg>=0&&count[b.reg]===1;dotEls[b.i].classList.toggle('on',b.iso);if(b.iso)iso++}
+  game.area=Math.round(free/(NX*NY)*100);
+  if(iso===N&&game.state==='play')win();
+}
+
+// ---------- som ----------
+let ac=null;
+function beep(f,dur=.12,type='sine',vol=.07,f2){
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();
+    const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime;o.type=type;o.frequency.setValueAtTime(f,t);
+    if(f2)o.frequency.exponentialRampToValueAtTime(f2,t+dur);
+    g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.0001,t+dur);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+dur);
+  }catch(e){}
+}
+
+// ---------- estado do jogo ----------
+const game={state:'intro',level:1,lives:4,used:0,area:100};
+let best=1;try{best=+localStorage.getItem('confina-best')||1}catch(e){}
+
+function hud(){
+  $('lvl').textContent='Nível '+game.level;
+  $('lives').textContent='♥'.repeat(Math.max(0,game.lives));
+  $('walls').textContent=game.used+(game.used===1?' parede':' paredes');
+}
+function startLevel(){
+  for(const w of walls)scene.remove(w.mesh); walls=[];
+  if(growth)for(const h of growth.halves)scene.remove(h.mesh); growth=null;
+  game.lives=4;game.used=0;
+  const speed=150*(1+.13*(game.level-1));
+  for(const b of balls){
+    let ok=false,tries=0;
+    while(!ok&&tries++<200){
+      b.p.set((Math.random()*2-1)*(AX-R*2),(Math.random()*2-1)*(AY-R*2),R+Math.random()*(DZ-2*R));
+      ok=balls.every(o=>o===b||o.i>b.i||o.p.distanceTo(b.p)>R*3);
+    }
+    const a=Math.random()*Math.PI*2,vz=(Math.random()*.9-.45);
+    b.v.set(Math.cos(a),Math.sin(a),vz).normalize().multiplyScalar(speed);
+  }
+  hud();evaluate();game.state='play';$('ov').hidden=true;$('hint').style.opacity=1;
+}
+function showOv(t,p,stats,btn){
+  $('ovT').textContent=t;$('ovP').textContent=p;$('ovB').textContent=btn;
+  const s=$('ovS');s.hidden=!stats;if(stats)s.innerHTML=stats.map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  $('ov').hidden=false;$('ovB').focus();
+}
+function win(){
+  game.state='win';beep(523,.15,'triangle');setTimeout(()=>beep(784,.3,'triangle'),140);
+  if(game.level+1>best){best=game.level+1;try{localStorage.setItem('confina-best',best)}catch(e){}}
+  showOv('Nível '+game.level+' concluído!','Todas as bolas estão isoladas. O próximo nível é mais rápido.',
+    [[game.used,'paredes'],[game.lives,'vidas'],[game.area+'%','área ocupada']],'Próximo nível');
+}
+function lose(){
+  game.state='over';beep(220,.5,'sawtooth',.06,70);
+  showOv('Fim de jogo','As paredes não aguentaram. Você chegou ao nível '+game.level+'.',
+    [[game.level,'nível'],[best,'recorde']],'Tentar de novo');
+}
+$('ovB').onclick=()=>{
+  if(game.state==='win')game.level++;
+  else if(game.state==='over')game.level=1;
+  beep(660,.08,'square',.04);startLevel();
+};
+$('restart').onclick=()=>{if(game.state==='play'){startLevel();beep(330,.08,'square',.04)}};
+
+// ---------- crescimento da parede ----------
+function launch(ox,oy,dx,dy){
+  const halves=[1,-1].map(s=>{
+    const target=rayExtent(ox,oy,dx*s,dy*s);
+    const mesh=wallMesh(MAT.grow);placeWall(mesh,ox,oy,ox+dx*s*.001,oy+dy*s*.001);
+    return {s,len:0,target,alive:true,done:false,mesh};
+  });
+  growth={ox,oy,dx,dy,halves};game.used++;hud();beep(880,.09,'square',.035,1200);
+  $('hint').style.opacity=0;
+}
+function halfSeg(h){const g=growth;return [g.ox,g.oy,g.ox+g.dx*h.s*h.len,g.oy+g.dy*h.s*h.len]}
+function updateGrowth(dt){
+  if(!growth)return;
+  for(const h of growth.halves){
+    if(!h.alive||h.done)continue;
+    h.len=Math.min(h.target,h.len+GROW*dt);
+    const [ax,ay,bx,by]=halfSeg(h);placeWall(h.mesh,ax,ay,bx,by);
+    if(h.len>=h.target){
+      h.done=true;setMats(h.mesh,MAT.solid);
+      if(h.len>.5)walls.push({ax,ay,bx,by,mesh:h.mesh});else scene.remove(h.mesh);
+      beep(440,.14,'triangle',.06,660);evaluate();
+    }
+  }
+  if(growth&&growth.halves.every(h=>!h.alive||h.done))growth=null;
+}
+function breakHalf(h){
+  h.alive=false;setMats(h.mesh,MAT.dead);fading.push({g:h.mesh,t:.5});
+  game.lives--;hud();beep(180,.3,'sawtooth',.07,60);
+  if(game.lives<=0){growth=null;lose()}
+}
+
+// ---------- física ----------
+function hitSeg(b,ax,ay,bx,by){
+  const p=b.p,v=b.v,ex=bx-ax,ey=by-ay,l=ex*ex+ey*ey;
+  let t=l?((p.x-ax)*ex+(p.y-ay)*ey)/l:0;t=t<0?0:t>1?1:t;
+  let nx=p.x-(ax+t*ex),ny=p.y-(ay+t*ey);const dist=Math.hypot(nx,ny),min=R+TH/2;
+  if(dist>=min)return false;
+  if(dist<1e-6){nx=-ey;ny=ex;const m=Math.hypot(nx,ny)||1;nx/=m;ny/=m}else{nx/=dist;ny/=dist}
+  p.x+=nx*(min-dist);p.y+=ny*(min-dist);
+  const vn=v.x*nx+v.y*ny;if(vn<0){v.x-=2*vn*nx;v.y-=2*vn*ny}
+  return true;
+}
+const tmp=new THREE.Vector3();
+function step(dt){
+  for(const b of balls)b.p.addScaledVector(b.v,dt);
+  for(let i=0;i<N;i++)for(let j=i+1;j<N;j++){
+    const a=balls[i],c=balls[j];tmp.subVectors(c.p,a.p);const d=tmp.length();
+    if(d<2*R&&d>1e-6){tmp.divideScalar(d);const rel=a.v.dot(tmp)-c.v.dot(tmp);
+      if(rel>0){a.v.addScaledVector(tmp,-rel);c.v.addScaledVector(tmp,rel)}
+      const o=(2*R-d)/2;a.p.addScaledVector(tmp,-o);c.p.addScaledVector(tmp,o);}
+  }
+  for(const b of balls){
+    for(const w of walls)hitSeg(b,w.ax,w.ay,w.bx,w.by);
+    if(growth)for(const h of growth.halves){
+      if(!h.alive||h.done||h.len<.5)continue;
+      const [ax,ay,bx,by]=halfSeg(h);
+      if(hitSeg(b,ax,ay,bx,by)&&game.state==='play')breakHalf(h);
+    }
+    const p=b.p,v=b.v;
+    if(p.x<-AX+R){p.x=-AX+R;v.x=Math.abs(v.x)}else if(p.x>AX-R){p.x=AX-R;v.x=-Math.abs(v.x)}
+    if(p.y<-AY+R){p.y=-AY+R;v.y=Math.abs(v.y)}else if(p.y>AY-R){p.y=AY-R;v.y=-Math.abs(v.y)}
+    if(p.z<R){p.z=R;v.z=Math.abs(v.z)}else if(p.z>DZ-R){p.z=DZ-R;v.z=-Math.abs(v.z)}
+  }
+}
+
+// ---------- entrada (arrasto) ----------
+const ray=new THREE.Raycaster(),plane=new THREE.Plane(new THREE.Vector3(0,0,1),0),ndc=new THREE.Vector2();
+function floorAt(e){
+  const r=canvas.getBoundingClientRect();ndc.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);
+  ray.setFromCamera(ndc,camera);const out=new THREE.Vector3();return ray.ray.intersectPlane(plane,out)?out:null;
+}
+let drag=null;
+function dirOf(e){
+  const q=floorAt(e);if(!q)return null;const dx=q.x-drag.x,dy=q.y-drag.y,l=Math.hypot(dx,dy);
+  return l<14?null:{dx:dx/l,dy:dy/l};
+}
+canvas.addEventListener('pointerdown',e=>{
+  if(game.state!=='play'||growth)return;
+  const p=floorAt(e);if(!p||Math.abs(p.x)>AX-1||Math.abs(p.y)>AY-1)return;
+  drag={x:p.x,y:p.y,id:e.pointerId};canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove',e=>{
+  if(!drag||e.pointerId!==drag.id)return;const d=dirOf(e);
+  if(!d){ghost.visible=false;return}
+  const t1=rayExtent(drag.x,drag.y,d.dx,d.dy),t2=rayExtent(drag.x,drag.y,-d.dx,-d.dy);
+  placeWall(ghost,drag.x-d.dx*t2,drag.y-d.dy*t2,drag.x+d.dx*t1,drag.y+d.dy*t1);ghost.visible=true;
+});
+function endDrag(e,ok){
+  if(!drag||e.pointerId!==drag.id)return;const d=ok&&dirOf(e);ghost.visible=false;
+  if(d&&game.state==='play'&&!growth)launch(drag.x,drag.y,d.dx,d.dy);drag=null;
+}
+canvas.addEventListener('pointerup',e=>endDrag(e,true));
+canvas.addEventListener('pointercancel',e=>endDrag(e,false));
+
+// ---------- laço ----------
+let last=performance.now();
+function frame(now){
+  const dt=Math.min(1/30,(now-last)/1000);last=now;
+  const sub=4;for(let k=0;k<sub;k++){step(dt/sub);if(game.state==='play')updateGrowth(dt/sub)}
+  for(const b of balls){
+    b.mesh.position.copy(b.p);b.mesh.rotateOnAxis(b.spin,dt*2.2);
+    const h=b.p.z/DZ;b.spot.position.set(b.p.x,b.p.y,.4);b.spot.scale.setScalar(R*(2.4+h*2.2));b.spot.material.opacity=.75-h*.5;
+    b.mesh.material.emissiveIntensity=3+Math.sin(now/260+b.i*1.3)*.6;
+  }
+  for(let i=fading.length-1;i>=0;i--){const f=fading[i];f.t-=dt;f.g.children[0].material=MAT.dead[0];f.g.visible=Math.floor(f.t*16)%2===0;
+    if(f.t<=0){scene.remove(f.g);fading.splice(i,1)}}
+  composer.render();requestAnimationFrame(frame);
+}
+fit();
+for(const b of balls){b.p.set((Math.random()*2-1)*(AX-R*2),(Math.random()*2-1)*(AY-R*2),DZ/2);b.v.set(Math.random()-.5,Math.random()-.5,Math.random()*.6-.3).setLength(90)}
+evaluate();hud();requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
