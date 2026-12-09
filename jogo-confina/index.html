@@ -59,7 +59,7 @@ button.ghost{background:transparent;color:var(--ink);border:1px solid rgba(41,21
 <div class="ov" id="ov">
   <div class="card">
     <h1 id="ovT">Confina</h1>
-    <p id="ovP">Arraste o dedo para erguer uma parede de energia na direção do arrasto. Ela cresce até encontrar outra parede. Se uma bola tocar a parede enquanto ela cresce, você perde uma vida. Isole cada uma das 5 bolas em sua própria região. Cuidado: o cubo gira em direções aleatórias, e a cada fase gira mais rápido.</p>
+    <p id="ovP">Arraste o dedo para erguer uma parede de energia na direção do arrasto. Ela cresce até encontrar outra parede. Se uma bola tocar a parede antes de ela se fechar por completo, a parede se estilhaça como vidro e você perde uma vida. Isole cada uma das 5 bolas em sua própria região. Cuidado: o cubo gira em direções aleatórias, e a cada fase gira mais rápido.</p>
     <div class="stats" id="ovS" hidden></div>
     <button id="ovB">Jogar</button>
   </div>
@@ -291,6 +291,28 @@ function beep(f,dur=.12,type='sine',vol=.07,f2){
   }catch(e){}
 }
 
+// som de vidro quebrando: estalo de ruído filtrado + tilintar de cacos
+let noiseBuf=null;
+function glassSound(){
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();
+    const t=ac.currentTime;
+    if(!noiseBuf){noiseBuf=ac.createBuffer(1,ac.sampleRate*.8,ac.sampleRate);const d=noiseBuf.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1}
+    const src=ac.createBufferSource(),hp=ac.createBiquadFilter(),g=ac.createGain();
+    src.buffer=noiseBuf;hp.type='highpass';hp.frequency.value=2200;
+    g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.35,t+.005);g.gain.exponentialRampToValueAtTime(.0001,t+.45);
+    src.connect(hp).connect(g).connect(ac.destination);src.start(t);src.stop(t+.8);
+    const crack=ac.createOscillator(),cg=ac.createGain();crack.type='triangle';
+    crack.frequency.setValueAtTime(900,t);crack.frequency.exponentialRampToValueAtTime(120,t+.08);
+    cg.gain.setValueAtTime(.18,t);cg.gain.exponentialRampToValueAtTime(.0001,t+.1);crack.connect(cg).connect(ac.destination);crack.start(t);crack.stop(t+.12);
+    for(let k=0;k<14;k++){
+      const st=t+.02+Math.random()*.45,o=ac.createOscillator(),gg=ac.createGain(),dur=.08+Math.random()*.35;
+      o.type='sine';o.frequency.setValueAtTime(2200+Math.random()*5200,st);
+      gg.gain.setValueAtTime(.0001,st);gg.gain.exponentialRampToValueAtTime(.025+Math.random()*.04,st+.003);gg.gain.exponentialRampToValueAtTime(.0001,st+dur);
+      o.connect(gg).connect(ac.destination);o.start(st);o.stop(st+dur+.02);
+    }
+  }catch(e){}
+}
+
 // ---------- estado do jogo ----------
 const game={state:'intro',level:1,lives:4,used:0,area:100};
 let best=1;try{best=+localStorage.getItem('confina-best')||1}catch(e){}
@@ -304,7 +326,7 @@ function startLevel(){
   for(const w of walls)inner.remove(w.mesh); walls=[];
   if(growth)for(const h of growth.halves)inner.remove(h.mesh); growth=null;
   game.lives=4;game.used=0;if(game.level===1)cube.quaternion.identity();
-  const speed=150*(1+.13*(game.level-1));
+  const speed=Math.min(240,50*(1+.2*(game.level-1))); // começa em 1/3 da velocidade antiga (150) e sobe 20% da base por fase
   for(const b of balls){
     let ok=false,tries=0;
     while(!ok&&tries++<200){
@@ -356,18 +378,48 @@ function updateGrowth(dt){
     if(!h.alive||h.done)continue;
     h.len=Math.min(h.target,h.len+GROW*dt);
     const [ax,ay,bx,by]=halfSeg(h);placeWall(h.mesh,ax,ay,bx,by);
-    if(h.len>=h.target){
-      h.done=true;setMats(h.mesh,MAT.solid);
-      if(h.len>.5)walls.push({ax,ay,bx,by,mesh:h.mesh});else inner.remove(h.mesh);
-      beep(440,.14,'triangle',.06,660);evaluate();
-    }
+    if(h.len>=h.target){h.done=true;beep(520,.06,'triangle',.03,700)}
   }
-  if(growth&&growth.halves.every(h=>!h.alive||h.done))growth=null;
+  // a parede só fica firme quando as duas metades se fecham
+  if(growth.halves.every(h=>h.done)){
+    for(const h of growth.halves){
+      const [ax,ay,bx,by]=halfSeg(h);setMats(h.mesh,MAT.solid);
+      if(h.len>.5)walls.push({ax,ay,bx,by,mesh:h.mesh});else inner.remove(h.mesh);
+    }
+    growth=null;beep(440,.14,'triangle',.06,660);evaluate();
+  }
 }
-function breakHalf(h){
-  h.alive=false;setMats(h.mesh,MAT.dead);fading.push({g:h.mesh,t:.5});
-  game.lives--;hud();beep(180,.3,'sawtooth',.07,60);
-  if(game.lives<=0){growth=null;lose()}
+// bola acertou a parede antes de ela se fechar: a parede inteira se estilhaça
+function breakWall(){
+  for(const h of growth.halves){
+    if(h.len>.5){const [ax,ay,bx,by]=halfSeg(h);spawnShards(ax,ay,bx,by)}
+    inner.remove(h.mesh);
+  }
+  growth=null;glassSound();
+  game.lives--;hud();
+  if(game.lives<=0)lose();
+}
+const shardGeo=new THREE.TetrahedronGeometry(1);
+const shardMat=new THREE.MeshBasicMaterial({color:new THREE.Color('#ffd9a0').multiplyScalar(2.2),transparent:true,blending:THREE.AdditiveBlending,depthWrite:false});
+let shards=[];
+function spawnShards(ax,ay,bx,by){
+  const len=Math.hypot(bx-ax,by-ay),n=Math.min(70,8+Math.round(len/8)),nx=-(by-ay)/(len||1),ny=(bx-ax)/(len||1);
+  for(let k=0;k<n;k++){
+    const t=Math.random(),m=new THREE.Mesh(shardGeo,shardMat.clone());
+    m.position.set(ax+(bx-ax)*t,ay+(by-ay)*t,Math.random()*DZ);m.scale.setScalar(1.5+Math.random()*4);
+    m.rotation.set(Math.random()*6,Math.random()*6,Math.random()*6);
+    const side=Math.random()<.5?-1:1,sp=60+Math.random()*200;
+    const v=new THREE.Vector3(nx*side*sp+(Math.random()-.5)*80,ny*side*sp+(Math.random()-.5)*80,(Math.random()-.3)*120);
+    inner.add(m);shards.push({m,v,life:.9+Math.random()*.6,max:1.5,spin:new THREE.Vector3(Math.random()*9,Math.random()*9,Math.random()*9)});
+  }
+}
+function updateShards(dt){
+  for(let i=shards.length-1;i>=0;i--){
+    const s=shards[i];s.life-=dt;s.v.z-=260*dt;s.m.position.addScaledVector(s.v,dt);
+    s.m.rotation.x+=s.spin.x*dt;s.m.rotation.y+=s.spin.y*dt;s.m.rotation.z+=s.spin.z*dt;
+    s.m.material.opacity=Math.max(0,s.life/s.max);
+    if(s.life<=0){inner.remove(s.m);s.m.material.dispose();shards.splice(i,1)}
+  }
 }
 
 // ---------- física ----------
@@ -393,9 +445,9 @@ function step(dt){
   for(const b of balls){
     for(const w of walls)hitSeg(b,w.ax,w.ay,w.bx,w.by);
     if(growth)for(const h of growth.halves){
-      if(!h.alive||h.done||h.len<.5)continue;
+      if(h.len<.5)continue;
       const [ax,ay,bx,by]=halfSeg(h);
-      if(hitSeg(b,ax,ay,bx,by)&&game.state==='play')breakHalf(h);
+      if(hitSeg(b,ax,ay,bx,by)&&game.state==='play'){breakWall();break}
     }
     const p=b.p,v=b.v;
     if(p.x<-AX+R){p.x=-AX+R;v.x=Math.abs(v.x)}else if(p.x>AX-R){p.x=AX-R;v.x=-Math.abs(v.x)}
@@ -462,10 +514,11 @@ function frame(now){
   }
   for(let i=fading.length-1;i>=0;i--){const f=fading[i];f.t-=dt;f.g.children[0].material=MAT.dead[0];f.g.visible=Math.floor(f.t*16)%2===0;
     if(f.t<=0){inner.remove(f.g);fading.splice(i,1)}}
+  updateShards(dt);
   composer.render();requestAnimationFrame(frame);
 }
 fit();
-for(const b of balls){b.p.set((Math.random()*2-1)*(AX-R*2),(Math.random()*2-1)*(AY-R*2),DZ/2);b.v.set(Math.random()-.5,Math.random()-.5,Math.random()*.6-.3).setLength(90)}
+for(const b of balls){b.p.set((Math.random()*2-1)*(AX-R*2),(Math.random()*2-1)*(AY-R*2),DZ/2);b.v.set(Math.random()-.5,Math.random()-.5,Math.random()*.6-.3).setLength(50)}
 evaluate();hud();requestAnimationFrame(frame);
 }
 </script>
