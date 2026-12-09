@@ -85,9 +85,10 @@ const N=5, GRID=20, TH=4, GROW=520, CS=5, FOV=45, TAN=Math.tan(FOV*Math.PI/360);
 const W0=innerWidth, H0=innerHeight;
 const snap=v=>Math.max(GRID*4,Math.floor(v/GRID)*GRID);
 // o espaço é um cubo de lado S (múltiplo de 20) centrado na origem
-const S=Math.min(520,Math.max(160,snap(Math.min(W0,H0-80)*0.56)));
+// S0 = tamanho de referência (cabe inteiro na tela); o cubo tem o dobro disso
+const S0=Math.min(520,Math.max(160,snap(Math.min(W0,H0-80)*0.56))), S=S0*2;
 const DZ=S, AX=S/2, AY=S/2;
-const R=Math.round(Math.min(20,Math.max(11,S*0.068)));
+const R=Math.round(Math.min(20,Math.max(11,S0*0.068)));
 
 // ---------- renderer / cena ----------
 const canvas=$('c');
@@ -112,7 +113,7 @@ composer.addPass(bloom); composer.addPass(new OutputPass());
 function fit(){
   const w=innerWidth,h=innerHeight,a=w/h;
   camera.aspect=a;
-  const rad=S*Math.sqrt(3)/2, half=Math.min(FOV*Math.PI/360,Math.atan(TAN*a));
+  const rad=S0*Math.sqrt(3)/2, half=Math.min(FOV*Math.PI/360,Math.atan(TAN*a));
   const d=rad/Math.sin(half)*1.06+40;
   camera.position.set(0,0,d); camera.lookAt(0,0,0); camera.updateProjectionMatrix();
   renderer.setSize(w,h,false); composer.setSize(w,h); bloom.setSize(w,h);
@@ -440,7 +441,7 @@ canvas.addEventListener('pointercancel',e=>endDrag(e,false));
 // ---------- rotação do cubo ----------
 const axis=new THREE.Vector3(Math.random()-.5,Math.random()-.5,Math.random()-.5).normalize(), axisGoal=axis.clone(), dq=new THREE.Quaternion();
 let axisTimer=0;
-const spinSpeed=()=>game.state==='intro'?.12:.1*(1+.5*(game.level-1));
+const spinSpeed=()=>game.state==='intro'?.24:.2*(1+.5*(game.level-1));
 function spinCube(dt){
   axisTimer-=dt;
   if(axisTimer<=0){axisGoal.set(Math.random()-.5,Math.random()-.5,Math.random()-.5).normalize();axisTimer=2.5+Math.random()*3.5}
