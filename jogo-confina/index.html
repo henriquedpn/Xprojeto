@@ -59,7 +59,7 @@ button.ghost{background:transparent;color:var(--ink);border:1px solid rgba(41,21
 <div class="ov" id="ov">
   <div class="card">
     <h1 id="ovT">Confina</h1>
-    <p id="ovP">Arraste o dedo para erguer uma parede de energia na direção do arrasto. Ela cresce até encontrar outra parede. Se uma bola tocar a parede enquanto ela cresce, você perde uma vida. Isole cada uma das 5 bolas em sua própria região.</p>
+    <p id="ovP">Arraste o dedo para erguer uma parede de energia na direção do arrasto. Ela cresce até encontrar outra parede. Se uma bola tocar a parede enquanto ela cresce, você perde uma vida. Isole cada uma das 5 bolas em sua própria região. Cuidado: o cubo gira em direções aleatórias, e a cada fase gira mais rápido.</p>
     <div class="stats" id="ovS" hidden></div>
     <button id="ovB">Jogar</button>
   </div>
@@ -84,10 +84,10 @@ const N=5, GRID=20, TH=4, GROW=520, CS=5, FOV=45, TAN=Math.tan(FOV*Math.PI/360);
 // ---------- arena (fixa a partir do tamanho inicial da tela) ----------
 const W0=innerWidth, H0=innerHeight;
 const snap=v=>Math.max(GRID*4,Math.floor(v/GRID)*GRID);
-const DZ=Math.min(220,Math.max(100,snap(Math.min(W0,H0)*0.3)));
-const d0=H0/(2*TAN), sc=(d0-DZ)/d0;
-const AX=Math.min(700,snap((W0/2-14)*sc)), AY=Math.min(600,snap((H0/2-60)*sc));
-const R=Math.round(Math.min(22,Math.max(12,Math.min(AX,AY)*0.07)));
+// o espaço é um cubo de lado S (múltiplo de 20) centrado na origem
+const S=Math.min(520,Math.max(160,snap(Math.min(W0,H0-80)*0.56)));
+const DZ=S, AX=S/2, AY=S/2;
+const R=Math.round(Math.min(20,Math.max(11,S*0.068)));
 
 // ---------- renderer / cena ----------
 const canvas=$('c');
@@ -101,6 +101,8 @@ const camera=new THREE.PerspectiveCamera(FOV,1,1,5000);
 camera.up.set(0,1,0);
 scene.add(new THREE.HemisphereLight('#8fdcff','#05070d',0.08));
 const key=new THREE.DirectionalLight('#ffffff',0.6); key.position.set(-1,1.5,3); scene.add(key);
+const cube=new THREE.Group(), inner=new THREE.Group();
+inner.position.z=-DZ/2; cube.add(inner); scene.add(cube);
 
 const composer=new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene,camera));
@@ -110,18 +112,21 @@ composer.addPass(bloom); composer.addPass(new OutputPass());
 function fit(){
   const w=innerWidth,h=innerHeight,a=w/h;
   camera.aspect=a;
-  const d=DZ+Math.max((AY+56)/TAN,(AX+16)/(TAN*a));
+  const rad=S*Math.sqrt(3)/2, half=Math.min(FOV*Math.PI/360,Math.atan(TAN*a));
+  const d=rad/Math.sin(half)*1.06+40;
   camera.position.set(0,0,d); camera.lookAt(0,0,0); camera.updateProjectionMatrix();
   renderer.setSize(w,h,false); composer.setSize(w,h); bloom.setSize(w,h);
 }
 addEventListener('resize',fit);
 
 // ---------- caixa, grade brilhante ----------
-const boxMat=new THREE.MeshStandardMaterial({color:'#060a14',metalness:0,roughness:.85,envMapIntensity:0,side:THREE.DoubleSide});
-const floor=new THREE.Mesh(new THREE.PlaneGeometry(AX*2,AY*2),boxMat); scene.add(floor);
+const boxMat=new THREE.MeshStandardMaterial({color:'#0a1424',metalness:0,roughness:.85,envMapIntensity:0,side:THREE.DoubleSide,transparent:true,opacity:.42,depthWrite:false});
+const glassMat=new THREE.MeshStandardMaterial({color:'#0b1a2c',metalness:0,roughness:.9,envMapIntensity:0,side:THREE.DoubleSide,transparent:true,opacity:.1,depthWrite:false});
+const floor=new THREE.Mesh(new THREE.PlaneGeometry(AX*2,AY*2),boxMat); inner.add(floor);
 const sideGeo=[[new THREE.PlaneGeometry(DZ,AY*2).rotateY(Math.PI/2),-AX,0],[new THREE.PlaneGeometry(DZ,AY*2).rotateY(-Math.PI/2),AX,0],
   [new THREE.PlaneGeometry(AX*2,DZ).rotateX(-Math.PI/2),0,-AY],[new THREE.PlaneGeometry(AX*2,DZ).rotateX(Math.PI/2),0,AY]];
-for(const [g,x,y] of sideGeo){const m=new THREE.Mesh(g,boxMat);m.position.set(x,y,DZ/2);scene.add(m)}
+for(const [g,x,y] of sideGeo){const m=new THREE.Mesh(g,glassMat);m.position.set(x,y,DZ/2);inner.add(m)}
+const lid=new THREE.Mesh(new THREE.PlaneGeometry(AX*2,AY*2),glassMat);lid.position.z=DZ;inner.add(lid);
 
 function lines(pts,color,op){
   const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(pts,3));
@@ -132,14 +137,16 @@ for(let x=-AX;x<=AX;x+=GRID) fl.push(x,-AY,.2,x,AY,.2);
 for(let y=-AY;y<=AY;y+=GRID) fl.push(-AX,y,.2,AX,y,.2);
 for(let y=-AY;y<=AY;y+=GRID) for(const x of [-AX,AX]) sd.push(x,y,0,x,y,DZ);
 for(let x=-AX;x<=AX;x+=GRID) for(const y of [-AY,AY]) sd.push(x,y,0,x,y,DZ);
+for(let x=-AX;x<=AX;x+=GRID) sd.push(x,-AY,DZ,x,AY,DZ);
+for(let y=-AY;y<=AY;y+=GRID) sd.push(-AX,y,DZ,AX,y,DZ);
 for(let z=GRID;z<DZ;z+=GRID) sd.push(-AX,-AY,z,AX,-AY,z, AX,-AY,z,AX,AY,z, AX,AY,z,-AX,AY,z, -AX,AY,z,-AX,-AY,z);
 const cyan=new THREE.Color('#29d9ff');
-scene.add(lines(fl,cyan.clone().multiplyScalar(1.6),.6));
-scene.add(lines(sd,cyan.clone().multiplyScalar(1.2),.22));
+inner.add(lines(fl,cyan.clone().multiplyScalar(1.3),.5));
+inner.add(lines(sd,cyan.clone().multiplyScalar(1),.14));
 const rim=[];
 for(const z of [0,DZ]) rim.push(-AX,-AY,z,AX,-AY,z, AX,-AY,z,AX,AY,z, AX,AY,z,-AX,AY,z, -AX,AY,z,-AX,-AY,z);
 for(const [x,y] of [[-AX,-AY],[AX,-AY],[AX,AY],[-AX,AY]]) rim.push(x,y,0,x,y,DZ);
-scene.add(lines(rim,new THREE.Color('#bff4ff').multiplyScalar(3),1));
+inner.add(lines(rim,new THREE.Color('#bff4ff').multiplyScalar(2.2),.9));
 
 // ---------- camada de regiões (tinge regiões capturadas) ----------
 const NX=AX*2/CS, NY=AY*2/CS;
@@ -147,8 +154,8 @@ const blocked=new Uint8Array(NX*NY), label=new Int32Array(NX*NY), stack=new Int3
 const rc=document.createElement('canvas'); rc.width=NX; rc.height=NY;
 const rctx=rc.getContext('2d'), rimg=rctx.createImageData(NX,NY);
 const rtex=new THREE.CanvasTexture(rc); rtex.colorSpace=THREE.SRGBColorSpace;
-const regionMesh=new THREE.Mesh(new THREE.PlaneGeometry(AX*2,AY*2),new THREE.MeshBasicMaterial({map:rtex,transparent:true,depthWrite:false}));
-regionMesh.position.z=.1; scene.add(regionMesh);
+const regionMesh=new THREE.Mesh(new THREE.PlaneGeometry(AX*2,AY*2),new THREE.MeshBasicMaterial({map:rtex,transparent:true,depthWrite:false,side:THREE.DoubleSide}));
+regionMesh.position.z=.1; inner.add(regionMesh);
 
 // ---------- texturas das bolas ----------
 function seamTex(){
@@ -175,9 +182,9 @@ const balls=COLORS.map((hex,i)=>{
     envMapIntensity:1.3,emissive:col,emissiveMap:SEAM,emissiveIntensity:3.2}));
   const light=new THREE.PointLight(col,34,R*14,1); mesh.add(light);
   const halo=new THREE.Sprite(new THREE.SpriteMaterial({map:GLOW,color:col,transparent:true,opacity:.55,blending:THREE.AdditiveBlending,depthWrite:false}));
-  halo.scale.setScalar(R*4.2); mesh.add(halo);
-  const spot=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.MeshBasicMaterial({map:GLOW,color:col,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false}));
-  spot.position.z=.4; scene.add(spot); scene.add(mesh);
+  halo.scale.setScalar(R*5); mesh.add(halo);
+  const spot=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.MeshBasicMaterial({map:GLOW,color:col,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide}));
+  spot.position.z=.4; inner.add(spot); inner.add(mesh);
   const spin=new THREE.Vector3(Math.random()-.5,Math.random()-.5,Math.random()-.5).normalize();
   return {i,hex,mesh,spot,spin,p:new THREE.Vector3(),v:new THREE.Vector3(),iso:false};
 });
@@ -197,7 +204,7 @@ const MAT={solid:wallMats('#7fdcff',.16),grow:wallMats('#ffc24a',.22),ghost:wall
 function wallMesh(m){
   const g=new THREE.Group();
   g.add(new THREE.Mesh(wallGeo,m[0]),new THREE.Mesh(edgeGeoT,m[1]),new THREE.Mesh(edgeGeoB,m[1]));
-  scene.add(g); return g;
+  inner.add(g); return g;
 }
 function placeWall(g,ax,ay,bx,by){
   g.position.set(ax,ay,0); g.rotation.z=Math.atan2(by-ay,bx-ax); g.scale.x=Math.max(.001,Math.hypot(bx-ax,by-ay));
@@ -293,9 +300,9 @@ function hud(){
   $('walls').textContent=game.used+(game.used===1?' parede':' paredes');
 }
 function startLevel(){
-  for(const w of walls)scene.remove(w.mesh); walls=[];
-  if(growth)for(const h of growth.halves)scene.remove(h.mesh); growth=null;
-  game.lives=4;game.used=0;
+  for(const w of walls)inner.remove(w.mesh); walls=[];
+  if(growth)for(const h of growth.halves)inner.remove(h.mesh); growth=null;
+  game.lives=4;game.used=0;if(game.level===1)cube.quaternion.identity();
   const speed=150*(1+.13*(game.level-1));
   for(const b of balls){
     let ok=false,tries=0;
@@ -316,7 +323,7 @@ function showOv(t,p,stats,btn){
 function win(){
   game.state='win';beep(523,.15,'triangle');setTimeout(()=>beep(784,.3,'triangle'),140);
   if(game.level+1>best){best=game.level+1;try{localStorage.setItem('confina-best',best)}catch(e){}}
-  showOv('Nível '+game.level+' concluído!','Todas as bolas estão isoladas. O próximo nível é mais rápido.',
+  showOv('Nível '+game.level+' concluído!','Todas as bolas estão isoladas. No próximo nível as bolas correm mais e o cubo gira mais rápido.',
     [[game.used,'paredes'],[game.lives,'vidas'],[game.area+'%','área ocupada']],'Próximo nível');
 }
 function lose(){
@@ -350,7 +357,7 @@ function updateGrowth(dt){
     const [ax,ay,bx,by]=halfSeg(h);placeWall(h.mesh,ax,ay,bx,by);
     if(h.len>=h.target){
       h.done=true;setMats(h.mesh,MAT.solid);
-      if(h.len>.5)walls.push({ax,ay,bx,by,mesh:h.mesh});else scene.remove(h.mesh);
+      if(h.len>.5)walls.push({ax,ay,bx,by,mesh:h.mesh});else inner.remove(h.mesh);
       beep(440,.14,'triangle',.06,660);evaluate();
     }
   }
@@ -397,10 +404,15 @@ function step(dt){
 }
 
 // ---------- entrada (arrasto) ----------
-const ray=new THREE.Raycaster(),plane=new THREE.Plane(new THREE.Vector3(0,0,1),0),ndc=new THREE.Vector2();
+const ray=new THREE.Raycaster(),plane=new THREE.Plane(),ndc=new THREE.Vector2(),nrm=new THREE.Vector3();
+// o arrasto é projetado no plano horizontal do meio do cubo (no referencial do cubo, que está girando)
 function floorAt(e){
   const r=canvas.getBoundingClientRect();ndc.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);
-  ray.setFromCamera(ndc,camera);const out=new THREE.Vector3();return ray.ray.intersectPlane(plane,out)?out:null;
+  ray.setFromCamera(ndc,camera);nrm.set(0,0,1).applyQuaternion(cube.quaternion);
+  if(Math.abs(nrm.dot(ray.ray.direction))<.12)return null;
+  plane.setFromNormalAndCoplanarPoint(nrm,cube.position);
+  const out=new THREE.Vector3();if(!ray.ray.intersectPlane(plane,out))return null;
+  return inner.worldToLocal(out);
 }
 let drag=null;
 function dirOf(e){
@@ -425,10 +437,22 @@ function endDrag(e,ok){
 canvas.addEventListener('pointerup',e=>endDrag(e,true));
 canvas.addEventListener('pointercancel',e=>endDrag(e,false));
 
+// ---------- rotação do cubo ----------
+const axis=new THREE.Vector3(Math.random()-.5,Math.random()-.5,Math.random()-.5).normalize(), axisGoal=axis.clone(), dq=new THREE.Quaternion();
+let axisTimer=0;
+const spinSpeed=()=>game.state==='intro'?.12:.1*(1+.5*(game.level-1));
+function spinCube(dt){
+  axisTimer-=dt;
+  if(axisTimer<=0){axisGoal.set(Math.random()-.5,Math.random()-.5,Math.random()-.5).normalize();axisTimer=2.5+Math.random()*3.5}
+  axis.lerp(axisGoal,Math.min(1,dt*.6)).normalize();
+  dq.setFromAxisAngle(axis,spinSpeed()*dt);cube.quaternion.premultiply(dq).normalize();
+}
+
 // ---------- laço ----------
 let last=performance.now();
 function frame(now){
   const dt=Math.min(1/30,(now-last)/1000);last=now;
+  spinCube(dt);
   const sub=4;for(let k=0;k<sub;k++){step(dt/sub);if(game.state==='play')updateGrowth(dt/sub)}
   for(const b of balls){
     b.mesh.position.copy(b.p);b.mesh.rotateOnAxis(b.spin,dt*2.2);
@@ -436,7 +460,7 @@ function frame(now){
     b.mesh.material.emissiveIntensity=3+Math.sin(now/260+b.i*1.3)*.6;
   }
   for(let i=fading.length-1;i>=0;i--){const f=fading[i];f.t-=dt;f.g.children[0].material=MAT.dead[0];f.g.visible=Math.floor(f.t*16)%2===0;
-    if(f.t<=0){scene.remove(f.g);fading.splice(i,1)}}
+    if(f.t<=0){inner.remove(f.g);fading.splice(i,1)}}
   composer.render();requestAnimationFrame(frame);
 }
 fit();
